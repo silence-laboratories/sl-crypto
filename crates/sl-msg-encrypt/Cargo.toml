@@ -1,6 +1,6 @@
 [package]
 name = "sl-msg-encrypt"
-version = "0.2.0-pre.5"
+version = "0.2.0-pre.6"
 edition = "2024"
 rust-version = "1.88"
 license-file = "../../LICENSE"
@@ -51,7 +51,7 @@ chacha20 = { workspace = true, optional = true }
 chacha20poly1305 = { workspace = true, optional = true }
 generic-array = { workspace = true, optional = true }
 hybrid-array = { workspace = true, optional = true, features = ["zeroize"] }
-ml-kem = { workspace = true, optional = true, features = ["zeroize"] }
+ml-kem = { workspace = true, optional = true, features = ["deterministic", "zeroize"] }
 p256 = { workspace = true, optional = true, features = ["ecdh"] }
 poly1305 = { workspace = true, optional = true, features = ["zeroize"] }
 rand_core = { workspace = true }

@@ -12,7 +12,7 @@ use aead::{
     generic_array::typenum::Unsigned,
 };
 use ml_kem::{
-    Ciphertext, Encoded, EncodedSizeUser, KemCore, SharedKey,
+    B32, Ciphertext, Encoded, EncodedSizeUser, KemCore, SharedKey,
     kem::{Decapsulate, Encapsulate},
 };
 use rand_core::CryptoRngCore;
@@ -82,6 +82,25 @@ impl<K: KemCore, C: Cipher> Builder<K, C> {
     /// Generates a new builder with the supplied random number generator.
     pub fn new<R: CryptoRngCore>(rng: &mut R) -> Self {
         let (dk, ek) = K::generate(rng);
+
+        Self {
+            dk,
+            pk: ek.as_bytes(),
+            receivers: Vec::new(),
+            marker: PhantomData,
+        }
+    }
+
+    /// Creates a builder from a FIPS 203 key generation seed `d ‖ z`
+    /// (`ML-KEM.KeyGen_internal(d, z)`).
+    ///
+    /// The same seed always yields the same key pair, so a caller can store
+    /// the 64-byte seed instead of the key pair and recreate the builder
+    /// later. The seed is as secret as the decapsulation key.
+    pub fn new_from_seed(seed: &[u8; 64]) -> Self {
+        let d: &B32 = seed[..32].try_into().expect("32 bytes");
+        let z: &B32 = seed[32..].try_into().expect("32 bytes");
+        let (dk, ek) = K::generate_deterministic(d, z);
 
         Self {
             dk,
@@ -412,5 +431,56 @@ mod tests {
         assert_eq!(p1.expects_encapsulation(2), None);
         p1.decrypt_data::<Plaintext>(2, aad.len(), &mut reply)
             .unwrap();
+    }
+
+    #[test]
+    fn new_from_seed_is_deterministic() {
+        let seed = [42u8; 64];
+        let p1 = TestBuilder::new_from_seed(&seed);
+        let p2 = TestBuilder::new_from_seed(&seed);
+        assert_eq!(p1.public_key(), p2.public_key());
+
+        let other = TestBuilder::new_from_seed(&[43u8; 64]);
+        assert_ne!(p1.public_key(), other.public_key());
+    }
+
+    #[test]
+    fn new_from_seed_matches_new_with_same_randomness() {
+        use rand_chacha::{
+            ChaCha20Rng,
+            rand_core::{RngCore, SeedableRng},
+        };
+
+        let mut seed = [0u8; 64];
+        ChaCha20Rng::from_seed([7; 32]).fill_bytes(&mut seed);
+
+        let from_rng = TestBuilder::new(&mut ChaCha20Rng::from_seed([7; 32]));
+        let from_seed = TestBuilder::new_from_seed(&seed);
+        assert_eq!(from_rng.public_key(), from_seed.public_key());
+    }
+
+    #[test]
+    fn new_from_seed_round_trip() {
+        let mut rng = rand::thread_rng();
+
+        // Recreate both builders from their seeds before every use.
+        let seed1 = [1u8; 64];
+        let seed2 = [2u8; 64];
+        let pk2 = TestBuilder::new_from_seed(&seed2).public_key().to_vec();
+
+        let mut sender = TestBuilder::new_from_seed(&seed1);
+        sender.receiver_public_key(&mut rng, 2, &pk2).unwrap();
+        let mut sender = sender.build();
+
+        let plaintext: Plaintext = [9; 32];
+        let (has_encapsulation, mut message) =
+            send(&mut sender, 2, &[1], &plaintext);
+        assert!(has_encapsulation);
+
+        // The receiver has no receivers of its own: it only decrypts.
+        let mut receiver = TestBuilder::new_from_seed(&seed2).build();
+        let (_, decrypted): (_, &Plaintext) =
+            receiver.decrypt_data(1, 1, &mut message).unwrap();
+        assert_eq!(decrypted, &plaintext);
     }
 }
