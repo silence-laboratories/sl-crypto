@@ -1,7 +1,23 @@
+# Check the same graph as CI (`cargo deny --all-features check`), so a plain
+# `cargo deny check` gives the same result.
+[graph]
+all-features = true
+
 [advisories]
 ignore = [
     "RUSTSEC-2023-0071",
     "RUSTSEC-2025-0141",
+    # crypto-bigint: timing leaks in constant-time operations. Our own crates
+    # use the fixed 0.7 line; the remaining 0.5.5 comes from elliptic-curve
+    # 0.13, which k256 0.13 uses for scalar add/sub/neg. Fixing it requires
+    # moving to k256/elliptic-curve 0.14 (and rand_core 0.10). cargo-deny
+    # ignores by advisory id, so check `cargo tree -i crypto-bigint@0.6` and
+    # similar before adding a new crypto-bigint < 0.7 dependency.
+    "RUSTSEC-2026-0387",
+    # curve25519-dalek 4.1.3 (via x25519-dalek 2): bug only in the AVX-512
+    # backend, which 4.x enables only on nightly; we build on stable, and
+    # x25519's x-only multiplication is unaffected. Fix: x25519-dalek 3.
+    "RUSTSEC-2026-0620",
 ]
 
 [licenses]
@@ -56,13 +72,6 @@ license-files = [
 ]
 
 [[licenses.clarify]]
-crate = "sl-paillier"
-expression = "LicenseRef-Silence-Laboratories"
-license-files = [
-    { path = "../../LICENSE", hash = 0x44125835 },
-]
-
-[[licenses.clarify]]
 crate = "sl-shamir"
 expression = "LicenseRef-Silence-Laboratories"
 license-files = [
@@ -85,7 +94,11 @@ license-files = [
 
 [bans]
 skip = [
-    "crypto-bigint",
-    "serdect",
-    "windows-sys",
+    # 0.5 from k256/elliptic-curve 0.13, 0.7 in our own crates. Goes away
+    # with the k256/elliptic-curve 0.14 migration.
+    { crate = "crypto-bigint@0.5", reason = "k256 0.13; remove with k256 0.14" },
+    # tokio-macros 2.7 (every tokio with the RUSTSEC-2026-0386 fix) uses
+    # syn 3; serde_derive, bytemuck_derive and others still use syn 2.
+    # Build-time only (proc macros).
+    { crate = "syn@2", reason = "proc macros not yet on syn 3" },
 ]

@@ -4,7 +4,6 @@ members = [
     "xtask",
     "crates/sl-mpc-mate",
     "crates/sl-oblivious",
-    "crates/sl-paillier",
     "crates/sl-mpc-traits",
     "crates/sl-verifiable-enc",
     "crates/sl-messages",
@@ -13,6 +12,8 @@ members = [
     "crates/sl-compute-common",
     "crates/sl-transcript",
 ]
+# Built on its own: it uses crypto-bigint 0.6, affected by RUSTSEC-2026-0387.
+exclude = ["crates/sl-paillier"]
 
 [profile.bench]
 debug = true
@@ -29,9 +30,7 @@ bytes = {version = "1", default-features = false }
 chacha20 = { version = "0.9", default-features = false }
 chacha20poly1305 = { version = "0.10.1", default-features = false }
 ciborium = { version = "0.2.2", default-features = false }
-criterion = { version = "0.5", default-features = false }
-crypto-bigint = { version = "0.6.1", default-features = false }
-crypto-primes = { version = "0.6", default-features = false }
+crypto-bigint = { version = "0.7.12", default-features = false }
 curve25519-dalek = { version = "4.1.3", default-features = false }
 derivation-path = { version = "0.2.0", default-features = false }
 digest = { version = "0.10", default-features = false }
@@ -44,14 +43,12 @@ hex = { version = "0.4.3", default-features = false }
 hmac = { version = "0.12.1", default-features = false }
 hybrid-array = { version = "0.2", default-features = false }
 k256 = { version = "0.13", default-features = false }
-lazy_static = { version = "1.4", default-features = false }
 merlin = { version = "3.0.0", default-features = false }
 ml-kem = { version = "0.2.3", default-features = false }
 num-bigint-dig = "0.8.6"
 num-traits = { version = "0.2", default-features = false }
 p256 = { version = "0.13", default-features = false }
 poly1305 = { version = "0.8", default-features = false }
-quickcheck = "1"
 rand = { version = "0.8.5", default-features = false }
 rand_chacha = { version = "0.3.1", default-features = false }
 rand_core = { version = "0.6", default-features = false }

@@ -104,9 +104,10 @@ impl BinaryArithmeticShare {
 
     /// Returns party share for constant value
     pub fn from_constant(c: &FieldElement, party_index: usize) -> Self {
-        let v = c
+        let v: [u8; FIELD_SIZE_BYTES] = c
             .wrapping_mul(&FieldElement::from(1u64 << FRACTION_LENGTH))
-            .to_le_bytes();
+            .to_le_bytes()
+            .into();
         match party_index {
             0 => BinaryArithmeticShare {
                 value1: v,
@@ -278,8 +279,8 @@ impl BinaryArithmeticShare {
         let v2 = FieldElement::from_le_slice(&self.value2).shl(shift_u32);
 
         BinaryArithmeticShare {
-            value1: v1.to_le_bytes(),
-            value2: v2.to_le_bytes(),
+            value1: v1.to_le_bytes().into(),
+            value2: v2.to_le_bytes().into(),
         }
     }
 }
