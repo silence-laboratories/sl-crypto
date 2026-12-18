@@ -11,6 +11,9 @@
 //
 use core::{marker::PhantomData, mem::size_of, ops::Index};
 
+mod rng_compat;
+use rng_compat::RngCompat;
+
 use crypto_bigint::BoxedUint;
 use digest::{Digest, OutputSizeUser};
 use ff::{Field, PrimeField};
@@ -18,7 +21,7 @@ use group::{Group, GroupEncoding};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use rand_core::CryptoRngCore;
-use rsa::{traits::PublicKeyParts, Oaep, RsaPrivateKey, RsaPublicKey};
+use rsa::{traits::PublicKeyParts, Oaep, PrivateKey, PublicKey};
 use sha2::Sha256;
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 use thiserror::Error;
@@ -40,7 +43,7 @@ const LABEL_HASH_MAX_BYTES: usize = 32;
 const PLAINTEXT_FIXED_LEN: usize = SCALAR_BYTES + LABEL_HASH_MAX_BYTES;
 
 /// Minimum accepted RSA modulus size in bits.
-const MIN_RSA_MODULUS_BITS: usize = 2048;
+const MIN_RSA_MODULUS_BITS: u32 = 2048;
 
 /// Reject instantiations whose scalar encoding or hash output does not match
 /// the fixed plaintext layout.
@@ -154,7 +157,7 @@ where
 
     pub fn encrypt_with_proof<R: CryptoRngCore>(
         x: &G::Scalar,
-        rsa_pubkey: &RsaPublicKey,
+        rsa_pubkey: &PublicKey,
         label: &[u8],
         security_param: Option<usize>,
         rng: &mut R,
@@ -176,7 +179,7 @@ where
             return Err(RsaError::InvalidSecurityParam);
         }
 
-        if rsa_pubkey.n().bits() < MIN_RSA_MODULUS_BITS {
+        if rsa_pubkey.n().as_ref().bit_width() < MIN_RSA_MODULUS_BITS {
             return Err(RsaError::InvalidSecurityParam);
         }
 
@@ -281,7 +284,7 @@ where
     pub fn verify(
         &self,
         q_point: &G,
-        rsa_pubkey: &RsaPublicKey,
+        rsa_pubkey: &PublicKey,
         label: &[u8],
     ) -> Result<(), RsaError> {
         Self::check_instantiation()?;
@@ -293,7 +296,7 @@ where
         if self.open_scalars.len() != self.security_param as usize {
             return Err(RsaError::VerificationFailed);
         }
-        if rsa_pubkey.n().bits() < MIN_RSA_MODULUS_BITS {
+        if rsa_pubkey.n().as_ref().bit_width() < MIN_RSA_MODULUS_BITS {
             return Err(RsaError::InvalidSecurityParam);
         }
 
@@ -358,31 +361,6 @@ where
         }
     }
 
-    /// Verify the proof and decrypt the scalar, without blinding the RSA
-    /// private-key operation.
-    ///
-    /// The `rsa` 0.9 private-key operation is not constant time
-    /// (RUSTSEC-2023-0071). Without blinding its running time depends
-    /// directly on the ciphertext, part of which is chosen by the prover
-    /// even for a proof that verifies. Use [`Self::decrypt_blinded`].
-    #[deprecated(
-        since = "1.2.0",
-        note = "RSA private-key operation is not blinded (RUSTSEC-2023-0071); use decrypt_blinded"
-    )]
-    pub fn decrypt(
-        &self,
-        q_point: &G,
-        rsa_privkey: &RsaPrivateKey,
-        label: &[u8],
-    ) -> Result<G::Scalar, RsaError> {
-        self.decrypt_inner(
-            q_point,
-            rsa_privkey,
-            label,
-            Option::<&mut ChaCha20Rng>::None,
-        )
-    }
-
     /// Verify the proof and decrypt the scalar, blinding every RSA
     /// private-key operation with randomness from `rng`.
     ///
@@ -391,26 +369,14 @@ where
     /// ciphertexts.
     ///
     /// Blinding decorrelates the running time of the private-key operation
-    /// from the ciphertext. It does not make the underlying `rsa` 0.9
-    /// arithmetic constant time (RUSTSEC-2023-0071), so a decryptor that
-    /// processes untrusted input should additionally be rate limited or run
-    /// offline.
-    pub fn decrypt_blinded<R: CryptoRngCore>(
+    /// from the ciphertext, part of which is chosen by the prover even for a
+    /// proof that verifies.
+    pub fn decrypt<R: CryptoRngCore>(
         &self,
         q_point: &G,
-        rsa_privkey: &RsaPrivateKey,
+        rsa_privkey: &PrivateKey,
         label: &[u8],
         rng: &mut R,
-    ) -> Result<G::Scalar, RsaError> {
-        self.decrypt_inner(q_point, rsa_privkey, label, Some(rng))
-    }
-
-    fn decrypt_inner<R: CryptoRngCore>(
-        &self,
-        q_point: &G,
-        rsa_privkey: &RsaPrivateKey,
-        label: &[u8],
-        mut rng: Option<&mut R>,
     ) -> Result<G::Scalar, RsaError> {
         Self::check_instantiation()?;
 
@@ -428,7 +394,7 @@ where
                 enc_r,
                 label,
                 rsa_privkey,
-                rng.as_deref_mut(),
+                &mut *rng,
             ) else {
                 continue;
             };
@@ -444,7 +410,7 @@ where
                 enc_x_r,
                 label,
                 rsa_privkey,
-                rng.as_deref_mut(),
+                &mut *rng,
             ) else {
                 continue;
             };
@@ -686,15 +652,16 @@ where
 fn rsa_encrypt_with_label<H: HashFunction>(
     m: impl AsRef<[u8]>,
     label: &[u8],
-    rsa_pubkey: &RsaPublicKey,
+    rsa_pubkey: &PublicKey,
     seed: [u8; 32],
 ) -> Result<Vec<u8>, RsaError> {
     let mut rng = ChaCha20Rng::from_seed(seed);
 
     // Convert modulus n to BoxedUint
     let n = rsa_pubkey.n();
-    let n_bytes = n.to_bytes_be();
-    let n_uint = BoxedUint::from_be_slice(&n_bytes, n.bits() as u32)
+    let n_bits = n.as_ref().bit_width();
+    let n_bytes = n.as_ref().to_be_bytes();
+    let n_uint = BoxedUint::from_be_slice(&n_bytes, n_bits)
         .map_err(|_| RsaError::EncError)?;
 
     // Montgomery reduction (which makes constant-time modulo possible) mathematically
@@ -704,15 +671,15 @@ fn rsa_encrypt_with_label<H: HashFunction>(
     let n_odd = n_uint.to_odd().into_option().ok_or(RsaError::EncError)?;
 
     // Convert message m to BoxedUint
-    let m_int = BoxedUint::from_be_slice(m.as_ref(), n.bits() as u32)
+    let m_int = BoxedUint::from_be_slice(m.as_ref(), n_bits)
         .map_err(|_| RsaError::EncError)?;
 
     // Convert label to BoxedUint
-    let label_int = label_int_from_bytes::<H>(label, n.bits() as u32)
-        .ok_or(RsaError::EncError)?;
+    let label_int =
+        label_int_from_bytes::<H>(label, n_bits).ok_or(RsaError::EncError)?;
 
     // Compute plaintext = (m * label) % n
-    let plaintext = m_int.mul_mod(&label_int, &n_odd);
+    let plaintext = m_int.mul_mod(&label_int, n_odd.as_nz_ref());
 
     let plaintext_bytes = Zeroizing::new(plaintext.to_be_bytes());
     // (m * label) mod n is at most 64 bytes and is always in the least significant
@@ -728,42 +695,44 @@ fn rsa_encrypt_with_label<H: HashFunction>(
     let mut fixed_plaintext = Zeroizing::new([0u8; PLAINTEXT_FIXED_LEN]);
     fixed_plaintext.copy_from_slice(&plaintext_bytes[start..]);
 
-    let padding = Oaep::new::<H>();
+    let padding = Oaep::<H>::new();
     rsa_pubkey
-        .encrypt(&mut rng, padding, fixed_plaintext.as_slice())
+        .encrypt(
+            &mut RngCompat(&mut rng),
+            padding,
+            fixed_plaintext.as_slice(),
+        )
         .map_err(|_| RsaError::EncError)
 }
 
 fn rsa_decrypt_with_label<H: HashFunction, R: CryptoRngCore>(
     ciphertext: &[u8],
     label: &[u8],
-    rsa_privkey: &RsaPrivateKey,
-    rng: Option<&mut R>,
+    rsa_privkey: &PrivateKey,
+    rng: &mut R,
 ) -> Result<Vec<u8>, RsaError> {
-    let padding = Oaep::new::<H>();
-    // With an RNG the private-key operation is blinded; without one it runs
-    // directly on the caller-supplied ciphertext (legacy `decrypt` path).
-    let plaintext_bytes = match rng {
-        Some(rng) => rsa_privkey.decrypt_blinded(rng, padding, ciphertext),
-        None => rsa_privkey.decrypt(padding, ciphertext),
-    }
-    .map_err(|_| RsaError::DecError)?;
+    let padding = Oaep::<H>::new();
+    // The private-key operation is always blinded with the caller's RNG.
+    let plaintext_bytes = rsa_privkey
+        .decrypt_blinded(&mut RngCompat(rng), padding, ciphertext)
+        .map_err(|_| RsaError::DecError)?;
 
     let n = rsa_privkey.n();
-    let n_bytes = n.to_bytes_be();
+    let n_bits = n.as_ref().bit_width();
+    let n_bytes = n.as_ref().to_be_bytes();
     // Using n bits precision
-    let n_uint = BoxedUint::from_be_slice(&n_bytes, n.bits() as u32)
+    let n_uint = BoxedUint::from_be_slice(&n_bytes, n_bits)
         .map_err(|_| RsaError::DecError)?;
 
     let n_odd = n_uint.to_odd().into_option().ok_or(RsaError::DecError)?;
 
-    let label_int = label_int_from_bytes::<H>(label, n.bits() as u32)
-        .ok_or(RsaError::DecError)?;
+    let label_int =
+        label_int_from_bytes::<H>(label, n_bits).ok_or(RsaError::DecError)?;
 
     // Calculate label inverse; fails if the label hash is not invertible
     // modulo n.
     let label_inv = label_int
-        .inv_mod(&n_odd)
+        .invert_odd_mod(&n_odd)
         .into_option()
         .ok_or(RsaError::InvalidLabel)?;
 
@@ -778,11 +747,10 @@ fn rsa_decrypt_with_label<H: HashFunction, R: CryptoRngCore>(
         return Err(RsaError::DecError);
     }
 
-    let plaintext_int =
-        BoxedUint::from_be_slice(&padded_plaintext, n.bits() as u32)
-            .map_err(|_| RsaError::DecError)?;
+    let plaintext_int = BoxedUint::from_be_slice(&padded_plaintext, n_bits)
+        .map_err(|_| RsaError::DecError)?;
 
-    let message = plaintext_int.mul_mod(&label_inv, &n_odd);
+    let message = plaintext_int.mul_mod(&label_inv, n_odd.as_nz_ref());
 
     // Extract the least-significant 32 bytes (scalar size) in constant-time.
     // The copy length is fixed and depends only on the public modulus size.
@@ -867,7 +835,7 @@ mod tests {
         let private_key = Scalar::generate_vartime(&mut rng);
 
         let public_key = ProjectivePoint::GENERATOR * private_key;
-        let rsa_private_key = RsaPrivateKey::new(&mut rng, 2048)
+        let rsa_private_key = PrivateKey::new(&mut RngCompat(&mut rng), 2048)
             .expect("Failed to generate RSA private key");
         let rsa_public_key = rsa_private_key.to_public_key();
         let label = b"test-label";
@@ -882,7 +850,7 @@ mod tests {
 
         verifiable_rsa.verify(&public_key, &rsa_public_key, label)?;
 
-        let decrypted_x = verifiable_rsa.decrypt_blinded(
+        let decrypted_x = verifiable_rsa.decrypt(
             &public_key,
             &rsa_private_key,
             label,
@@ -900,7 +868,7 @@ mod tests {
         let mut rng = ChaCha20Rng::from_entropy();
         let private_key = Scalar::random(&mut rng);
         let public_key = EdwardsPoint::generator() * private_key;
-        let rsa_private_key = RsaPrivateKey::new(&mut rng, 2048)
+        let rsa_private_key = PrivateKey::new(&mut RngCompat(&mut rng), 2048)
             .expect("Failed to generate RSA private key");
         let rsa_public_key = rsa_private_key.to_public_key();
         let label = b"test-label";
@@ -920,7 +888,7 @@ mod tests {
         deserialized.verify(&public_key, &rsa_public_key, label)?;
 
         verifiable_rsa.verify(&public_key, &rsa_public_key, label)?;
-        let decrypted_x = verifiable_rsa.decrypt_blinded(
+        let decrypted_x = verifiable_rsa.decrypt(
             &public_key,
             &rsa_private_key,
             label,
@@ -937,7 +905,7 @@ mod tests {
         let private_key = Scalar::generate_vartime(&mut rng);
 
         let public_key = ProjectivePoint::GENERATOR * private_key;
-        let rsa_private_key = RsaPrivateKey::new(&mut rng, 2048)
+        let rsa_private_key = PrivateKey::new(&mut RngCompat(&mut rng), 2048)
             .expect("Failed to generate RSA private key");
         let rsa_public_key = rsa_private_key.to_public_key();
         let label = b"test-label";
@@ -955,7 +923,7 @@ mod tests {
             VerifiableRsaEncryption::from_bytes(&bytes).unwrap();
         deserialized.verify(&public_key, &rsa_public_key, label)?;
 
-        let decrypted_x = deserialized.decrypt_blinded(
+        let decrypted_x = deserialized.decrypt(
             &public_key,
             &rsa_private_key,
             label,
@@ -972,7 +940,7 @@ mod tests {
         let mut rng = ChaCha20Rng::from_entropy();
         let private_key = Scalar::random(&mut rng);
         let public_key = EdwardsPoint::generator() * private_key;
-        let rsa_private_key = RsaPrivateKey::new(&mut rng, 2048)
+        let rsa_private_key = PrivateKey::new(&mut RngCompat(&mut rng), 2048)
             .expect("Failed to generate RSA private key");
         let rsa_public_key = rsa_private_key.to_public_key();
         let label = b"test-label";
@@ -990,7 +958,7 @@ mod tests {
             VerifiableRsaEncryption::from_bytes(&bytes).unwrap();
         deserialized.verify(&public_key, &rsa_public_key, label)?;
 
-        let decrypted_x = deserialized.decrypt_blinded(
+        let decrypted_x = deserialized.decrypt(
             &public_key,
             &rsa_private_key,
             label,
@@ -1008,7 +976,7 @@ mod tests {
         let mut rng = ChaCha20Rng::from_entropy();
         let private_key = Scalar::random(&mut rng);
         let public_key = EdwardsPoint::generator() * private_key;
-        let rsa_private_key = RsaPrivateKey::new(&mut rng, 4096)
+        let rsa_private_key = PrivateKey::new(&mut RngCompat(&mut rng), 4096)
             .expect("Failed to generate RSA private key");
         let rsa_public_key = rsa_private_key.to_public_key();
         let label = b"test-label";
@@ -1026,7 +994,7 @@ mod tests {
             VerifiableRsaEncryption::from_bytes(&bytes).unwrap();
         deserialized.verify(&public_key, &rsa_public_key, label)?;
 
-        let decrypted_x = deserialized.decrypt_blinded(
+        let decrypted_x = deserialized.decrypt(
             &public_key,
             &rsa_private_key,
             label,
@@ -1045,7 +1013,8 @@ mod tests {
         let wrong_private_key = Scalar::generate_vartime(&mut rng);
         let wrong_public_key = ProjectivePoint::GENERATOR * wrong_private_key;
 
-        let rsa_private_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let rsa_private_key =
+            PrivateKey::new(&mut RngCompat(&mut rng), 2048).unwrap();
         let rsa_public_key = rsa_private_key.to_public_key();
 
         let proof: VerifiableRsaEncryption<ProjectivePoint, Sha256> =
@@ -1069,7 +1038,8 @@ mod tests {
         let mut rng = ChaCha20Rng::from_entropy();
         let private_key = Scalar::generate_vartime(&mut rng);
         let public_key = ProjectivePoint::GENERATOR * private_key;
-        let rsa_private_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let rsa_private_key =
+            PrivateKey::new(&mut RngCompat(&mut rng), 2048).unwrap();
         let rsa_public_key = rsa_private_key.to_public_key();
 
         let proof: VerifiableRsaEncryption<ProjectivePoint, Sha256> =
@@ -1093,7 +1063,8 @@ mod tests {
         let mut rng = ChaCha20Rng::from_entropy();
         let private_key = Scalar::generate_vartime(&mut rng);
         let public_key = ProjectivePoint::GENERATOR * private_key;
-        let rsa_private_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let rsa_private_key =
+            PrivateKey::new(&mut RngCompat(&mut rng), 2048).unwrap();
         let rsa_public_key = rsa_private_key.to_public_key();
 
         let mut proof: VerifiableRsaEncryption<ProjectivePoint, Sha256> =
@@ -1122,7 +1093,8 @@ mod tests {
         let wrong_public_key =
             ProjectivePoint::GENERATOR * Scalar::generate_vartime(&mut rng);
 
-        let rsa_private_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let rsa_private_key =
+            PrivateKey::new(&mut RngCompat(&mut rng), 2048).unwrap();
         let rsa_public_key = rsa_private_key.to_public_key();
 
         let proof: VerifiableRsaEncryption<ProjectivePoint, Sha256> =
@@ -1140,7 +1112,7 @@ mod tests {
             .unwrap();
 
         assert!(matches!(
-            proof.decrypt_blinded(
+            proof.decrypt(
                 &wrong_public_key,
                 &rsa_private_key,
                 b"label",
@@ -1156,10 +1128,11 @@ mod tests {
         let private_key = Scalar::generate_vartime(&mut rng);
         let public_key = ProjectivePoint::GENERATOR * private_key;
 
-        let rsa_private_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let rsa_private_key =
+            PrivateKey::new(&mut RngCompat(&mut rng), 2048).unwrap();
         let rsa_public_key = rsa_private_key.to_public_key();
         let wrong_rsa_private_key =
-            RsaPrivateKey::new(&mut rng, 2048).unwrap();
+            PrivateKey::new(&mut RngCompat(&mut rng), 2048).unwrap();
 
         let proof: VerifiableRsaEncryption<ProjectivePoint, Sha256> =
             VerifiableRsaEncryption::encrypt_with_proof(
@@ -1172,7 +1145,7 @@ mod tests {
             .unwrap();
 
         assert!(matches!(
-            proof.decrypt_blinded(
+            proof.decrypt(
                 &public_key,
                 &wrong_rsa_private_key,
                 b"label",
@@ -1238,7 +1211,8 @@ mod tests {
         let mut rng = ChaCha20Rng::from_entropy();
         let private_key = Scalar::generate_vartime(&mut rng);
         let public_key = ProjectivePoint::GENERATOR * private_key;
-        let rsa_private_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let rsa_private_key =
+            PrivateKey::new(&mut RngCompat(&mut rng), 2048).unwrap();
         let rsa_public_key = rsa_private_key.to_public_key();
 
         let mut proof: VerifiableRsaEncryption<ProjectivePoint, Sha256> =
@@ -1263,43 +1237,6 @@ mod tests {
             proof.verify(&public_key, &rsa_public_key, b"label"),
             Err(RsaError::VerificationFailed)
         ));
-    }
-
-    /// The deprecated unblinded path must stay compatible with the blinded
-    /// one: both recover the same scalar from the same proof.
-    #[test]
-    #[allow(deprecated)]
-    fn test_decrypt_blinded_matches_legacy_decrypt() {
-        let mut rng = ChaCha20Rng::from_entropy();
-        let private_key = Scalar::generate_vartime(&mut rng);
-        let public_key = ProjectivePoint::GENERATOR * private_key;
-        let rsa_private_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-        let rsa_public_key = rsa_private_key.to_public_key();
-
-        let proof: VerifiableRsaEncryption<ProjectivePoint, Sha256> =
-            VerifiableRsaEncryption::encrypt_with_proof(
-                &private_key,
-                &rsa_public_key,
-                b"label",
-                None,
-                &mut rng,
-            )
-            .unwrap();
-
-        let blinded = proof
-            .decrypt_blinded(
-                &public_key,
-                &rsa_private_key,
-                b"label",
-                &mut rng,
-            )
-            .unwrap();
-        let legacy = proof
-            .decrypt(&public_key, &rsa_private_key, b"label")
-            .unwrap();
-
-        assert_eq!(blinded, private_key);
-        assert_eq!(legacy, private_key);
     }
 
     #[test]
@@ -1339,7 +1276,8 @@ mod tests {
         let mut rng = ChaCha20Rng::from_entropy();
         let private_key = Scalar::generate_vartime(&mut rng);
         let public_key = ProjectivePoint::GENERATOR * private_key;
-        let rsa_private_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let rsa_private_key =
+            PrivateKey::new(&mut RngCompat(&mut rng), 2048).unwrap();
         let rsa_public_key = rsa_private_key.to_public_key();
 
         assert!(matches!(
@@ -1366,12 +1304,7 @@ mod tests {
             Err(RsaError::InvalidSizeParam)
         ));
         assert!(matches!(
-            proof.decrypt_blinded(
-                &public_key,
-                &rsa_private_key,
-                b"label",
-                &mut rng
-            ),
+            proof.decrypt(&public_key, &rsa_private_key, b"label", &mut rng),
             Err(RsaError::InvalidSizeParam)
         ));
     }

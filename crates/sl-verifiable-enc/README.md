@@ -16,7 +16,7 @@ Here's a basic example of how to use the library with the `secp256k1` curve:
 ```rust
 use k256::{ProjectivePoint, Scalar};
 use rand::SeedableRng;
-use rsa::RsaPrivateKey;
+use rsa::{Generate, PrivateKey};
 use sha2::Sha256;
 use sl_verifiable_enc::VerifiableRsaEncryption;
 
@@ -26,7 +26,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Generate keys
     let private_key = Scalar::generate_vartime(&mut rng);
     let public_key = ProjectivePoint::GENERATOR * private_key;
-    let rsa_private_key = RsaPrivateKey::new(&mut rng, 2048)?;
+    // `rsa` 0.10 takes `rand_core` 0.10 generators; `generate` uses the OS RNG
+    // (`getrandom` feature of `rsa`) and creates a 3072-bit key.
+    let rsa_private_key = PrivateKey::generate();
     let rsa_public_key = rsa_private_key.to_public_key();
 
     // Encrypt with proof
@@ -45,7 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Decrypt (the RNG blinds the RSA private-key operation)
     let decrypted_key =
-        verifiable_rsa.decrypt_blinded(&public_key, &rsa_private_key, label, &mut rng)?;
+        verifiable_rsa.decrypt(&public_key, &rsa_private_key, label, &mut rng)?;
     assert_eq!(private_key, decrypted_key);
 
     Ok(())
@@ -60,7 +62,7 @@ The library is generic over the curve type. Here's an example using the `curve25
 use curve25519_dalek::{EdwardsPoint, Scalar};
 use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
-use rsa::RsaPrivateKey;
+use rsa::{Generate, PrivateKey};
 use sha2::Sha256;
 use sl_verifiable_enc::VerifiableRsaEncryption;
 use group::Group;
@@ -71,7 +73,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Generate keys
     let private_key = Scalar::random(&mut rng);
     let public_key = EdwardsPoint::generator() * private_key;
-    let rsa_private_key = RsaPrivateKey::new(&mut rng, 2048)?;
+    // `rsa` 0.10 takes `rand_core` 0.10 generators; `generate` uses the OS RNG
+    // (`getrandom` feature of `rsa`) and creates a 3072-bit key.
+    let rsa_private_key = PrivateKey::generate();
     let rsa_public_key = rsa_private_key.to_public_key();
 
     // Encrypt with proof
@@ -90,7 +94,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Decrypt (the RNG blinds the RSA private-key operation)
     let decrypted_key =
-        verifiable_rsa.decrypt_blinded(&public_key, &rsa_private_key, label, &mut rng)?;
+        verifiable_rsa.decrypt(&public_key, &rsa_private_key, label, &mut rng)?;
     assert_eq!(private_key, decrypted_key);
 
     Ok(())
@@ -107,8 +111,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - RSA keys with a modulus below 2048 bits are rejected with `RsaError::InvalidSecurityParam` by the prover, the verifier and the decryptor.
 - Always use cryptographically secure random number generators in production environments.
 - The prover wipes its unopened scalars and seeds on return, so `encrypt_with_proof` requires the scalar type to implement `zeroize::Zeroize`.
-- Decrypt with `decrypt_blinded`. It blinds every RSA private-key operation with the supplied RNG. The older `decrypt` is deprecated because it runs the private-key operation unblinded.
-- Blinding does not make the underlying `rsa` 0.9 arithmetic constant time ([RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)). A decryptor that accepts untrusted input should be rate limited or run offline, and should not expose fine-grained response timing.
+- `decrypt` blinds every RSA private-key operation with the supplied RNG. Since 2.0 the RNG is a required argument; the unblinded `decrypt(q_point, rsa_privkey, label)` of 1.x no longer exists.
+- Since 2.0 the crate is built on `rsa` 0.10, whose private-key arithmetic uses `crypto-bigint` instead of `num-bigint-dig`; [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html) (Marvin) does not apply to it. A decryptor that accepts untrusted input should still not expose fine-grained response timing.
+- The RNG arguments of this crate are `rand_core` 0.6 generators (the version used by `ff`/`group` 0.13). RSA keys for `rsa` 0.10 are generated with `rand_core` 0.10 generators or `rsa::Generate`.
 
 ## License
 
