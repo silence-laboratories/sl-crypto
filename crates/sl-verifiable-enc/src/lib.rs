@@ -38,6 +38,9 @@ const LABEL_HASH_MAX_BYTES: usize = 32;
 /// hash at most [`LABEL_HASH_MAX_BYTES`] long. [`check_sizes`] enforces that.
 const PLAINTEXT_FIXED_LEN: usize = SCALAR_BYTES + LABEL_HASH_MAX_BYTES;
 
+/// Minimum accepted RSA modulus size in bits.
+const MIN_RSA_MODULUS_BITS: usize = 2048;
+
 /// Reject instantiations whose scalar encoding or hash output does not match
 /// the fixed plaintext layout.
 ///
@@ -169,7 +172,7 @@ where
             return Err(RsaError::InvalidSecurityParam);
         }
 
-        if rsa_pubkey.n().bits() < 2048 {
+        if rsa_pubkey.n().bits() < MIN_RSA_MODULUS_BITS {
             return Err(RsaError::InvalidSecurityParam);
         }
 
@@ -281,6 +284,9 @@ where
         }
         if self.open_scalars.len() != self.security_param as usize {
             return Err(RsaError::VerificationFailed);
+        }
+        if rsa_pubkey.n().bits() < MIN_RSA_MODULUS_BITS {
+            return Err(RsaError::InvalidSecurityParam);
         }
 
         // Check proof uniqueness to prevent nonce reuse attacks
@@ -691,10 +697,11 @@ fn rsa_encrypt_with_label<H: HashFunction>(
 
     // Convert message m to BoxedUint
     let m_int = BoxedUint::from_be_slice(m.as_ref(), n.bits() as u32)
-        .expect("Failed to create BoxedUint from m");
+        .map_err(|_| RsaError::EncError)?;
 
     // Convert label to BoxedUint
-    let label_int = label_int_from_bytes::<H>(label, n.bits() as u32);
+    let label_int = label_int_from_bytes::<H>(label, n.bits() as u32)
+        .ok_or(RsaError::EncError)?;
 
     // Compute plaintext = (m * label) % n
     let plaintext = m_int.mul_mod(&label_int, &n_odd);
@@ -742,16 +749,15 @@ fn rsa_decrypt_with_label<H: HashFunction, R: CryptoRngCore>(
 
     let n_odd = n_uint.to_odd().into_option().ok_or(RsaError::DecError)?;
 
-    let label_int = label_int_from_bytes::<H>(label, n.bits() as u32);
+    let label_int = label_int_from_bytes::<H>(label, n.bits() as u32)
+        .ok_or(RsaError::DecError)?;
 
-    // Calculate label inverse
-    let label_inv = label_int.inv_mod(&n_odd);
-
-    // Check if inversion succeeded
-    if bool::from(label_inv.is_none()) {
-        return Err(RsaError::InvalidLabel);
-    }
-    let label_inv = label_inv.unwrap();
+    // Calculate label inverse; fails if the label hash is not invertible
+    // modulo n.
+    let label_inv = label_int
+        .inv_mod(&n_odd)
+        .into_option()
+        .ok_or(RsaError::InvalidLabel)?;
 
     // Pad plaintext_bytes to n_size for full-width representation
     let n_size = n_bytes.len();
@@ -766,7 +772,7 @@ fn rsa_decrypt_with_label<H: HashFunction, R: CryptoRngCore>(
 
     let plaintext_int =
         BoxedUint::from_be_slice(&padded_plaintext, n.bits() as u32)
-            .expect("Failed to create BoxedUint from plaintext");
+            .map_err(|_| RsaError::DecError)?;
 
     let message = plaintext_int.mul_mod(&label_inv, &n_odd);
 
@@ -784,16 +790,16 @@ fn rsa_decrypt_with_label<H: HashFunction, R: CryptoRngCore>(
     Ok(fixed.to_vec())
 }
 
+/// Hash the label to an integer with `bits_precision` bits of precision.
 fn label_int_from_bytes<H: HashFunction>(
     label: &[u8],
     bits_precision: u32,
-) -> BoxedUint {
+) -> Option<BoxedUint> {
     let mut hasher = H::new();
     Digest::update(&mut hasher, b"SL-label-for-RSA");
     Digest::update(&mut hasher, label);
     let digest = hasher.finalize();
-    BoxedUint::from_be_slice(digest.as_slice(), bits_precision)
-        .expect("Failed to create BoxedUint from digest")
+    BoxedUint::from_be_slice(digest.as_slice(), bits_precision).ok()
 }
 
 /// Simple trait to extract a bit from a byte array.
