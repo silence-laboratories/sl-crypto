@@ -103,6 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - The library uses constant-time operations where possible to mitigate timing attacks.
 - The security parameter is derived from the hash function's collision resistance (default 128 bits for SHA-256) and can be adjusted up to the hash function's maximum output size.
 - The security parameter is automatically validated to ensure it matches the hash function's security properties.
+- Only groups with a 32-byte scalar encoding and hash functions with an output of at most 32 bytes are supported. Other instantiations are rejected with `RsaError::InvalidSizeParam`.
 - Always use cryptographically secure random number generators in production environments.
 - Decrypt with `decrypt_blinded`. It blinds every RSA private-key operation with the supplied RNG. The older `decrypt` is deprecated because it runs the private-key operation unblinded.
 - Blinding does not make the underlying `rsa` 0.9 arithmetic constant time ([RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)). A decryptor that accepts untrusted input should be rate limited or run offline, and should not expose fine-grained response timing.

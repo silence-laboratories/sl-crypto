@@ -25,8 +25,34 @@ use thiserror::Error;
 
 const VERSION: u8 = 2;
 
-/// Maximum byte length of (m * label) mod n when m and label are 32-byte values.
-const PLAINTEXT_FIXED_LEN: usize = 64;
+/// Byte length of the scalar encoding supported by this implementation.
+const SCALAR_BYTES: usize = 32;
+
+/// Maximum byte length of the label hash supported by this implementation.
+const LABEL_HASH_MAX_BYTES: usize = 32;
+
+/// Byte length of the RSA-OAEP plaintext: the low bytes of (m * label) mod n.
+///
+/// The product is not reduced by a 2048-bit (or larger) modulus and fits
+/// in this many bytes only while m is at most [`SCALAR_BYTES`] and the label
+/// hash at most [`LABEL_HASH_MAX_BYTES`] long. [`check_sizes`] enforces that.
+const PLAINTEXT_FIXED_LEN: usize = SCALAR_BYTES + LABEL_HASH_MAX_BYTES;
+
+/// Reject instantiations whose scalar encoding or hash output does not match
+/// the fixed plaintext layout.
+///
+/// With a longer scalar or hash the plaintext would be a truncation of
+/// (m * label): the verifier truncates the same way, so the proof would
+/// verify while the ciphertext could not be decrypted to the scalar.
+const fn check_sizes(
+    scalar_len: usize,
+    hash_len: usize,
+) -> Result<(), RsaError> {
+    if scalar_len != SCALAR_BYTES || hash_len > LABEL_HASH_MAX_BYTES {
+        return Err(RsaError::InvalidSizeParam);
+    }
+    Ok(())
+}
 
 /// Trait for hash functions used in verifiable RSA encryption.
 ///
@@ -79,7 +105,7 @@ pub enum RsaError {
     InvalidLabel,
     #[error("Verification failed")]
     VerificationFailed,
-    #[error("Invalid SIZE parameter, must be equal to the size of the scalar in bytes")]
+    #[error("Invalid SIZE parameter: the scalar encoding must be 32 bytes and the hash output at most 32 bytes")]
     InvalidSizeParam,
     #[error("(de)Serialization error")]
     SerdeError(String),
@@ -114,6 +140,14 @@ where
     G::Scalar: ConditionallySelectable,
     H: HashFunction,
 {
+    /// Check that `G::Scalar` and `H` fit the fixed plaintext layout.
+    fn check_instantiation() -> Result<(), RsaError> {
+        check_sizes(
+            size_of::<<G::Scalar as PrimeField>::Repr>(),
+            <H as Digest>::output_size(),
+        )
+    }
+
     pub fn encrypt_with_proof<R: CryptoRngCore>(
         x: &G::Scalar,
         rsa_pubkey: &RsaPublicKey,
@@ -121,6 +155,8 @@ where
         security_param: Option<usize>,
         rng: &mut R,
     ) -> Result<Self, RsaError> {
+        Self::check_instantiation()?;
+
         let security_param: u16 = security_param
             .map(|s| s as u16)
             .unwrap_or(H::DEFAULT_SECURITY_PARAM);
@@ -237,6 +273,8 @@ where
         rsa_pubkey: &RsaPublicKey,
         label: &[u8],
     ) -> Result<(), RsaError> {
+        Self::check_instantiation()?;
+
         // Validate that proofs and open_scalars have the correct length
         if self.proofs.len() != self.security_param as usize {
             return Err(RsaError::VerificationFailed);
@@ -360,6 +398,8 @@ where
         label: &[u8],
         mut rng: Option<&mut R>,
     ) -> Result<G::Scalar, RsaError> {
+        Self::check_instantiation()?;
+
         if self.proofs.len() != self.security_param as usize {
             return Err(RsaError::VerificationFailed);
         }
@@ -732,7 +772,6 @@ fn rsa_decrypt_with_label<H: HashFunction, R: CryptoRngCore>(
 
     // Extract the least-significant 32 bytes (scalar size) in constant-time.
     // The copy length is fixed and depends only on the public modulus size.
-    const SCALAR_BYTES: usize = 32;
     let msg_bytes = message.to_be_bytes();
     // len in the mod size. Not supporting mod <32 bytes.
     let len = msg_bytes.len();
@@ -1247,5 +1286,79 @@ mod tests {
 
         assert_eq!(blinded, private_key);
         assert_eq!(legacy, private_key);
+    }
+
+    #[test]
+    fn test_check_sizes() {
+        // Supported: 32-byte scalar, hash output up to 32 bytes.
+        assert!(check_sizes(32, 32).is_ok());
+        assert!(check_sizes(32, 28).is_ok());
+
+        // 48-byte scalar (e.g. P-384).
+        assert!(matches!(
+            check_sizes(48, 32),
+            Err(RsaError::InvalidSizeParam)
+        ));
+        // Scalar shorter than the fixed decryption width.
+        assert!(matches!(
+            check_sizes(28, 32),
+            Err(RsaError::InvalidSizeParam)
+        ));
+        // 64-byte hash (e.g. SHA-512).
+        assert!(matches!(
+            check_sizes(32, 64),
+            Err(RsaError::InvalidSizeParam)
+        ));
+    }
+
+    impl HashFunction for sha2::Sha512 {
+        const COLLISION_RESISTANCE_BITS: u16 = 256;
+        const MAX_SECURITY_PARAM: u16 = 512;
+    }
+
+    /// A hash wider than 32 bytes would truncate (m * label): the proof
+    /// would verify but not decrypt. Every entry point must refuse it.
+    #[test]
+    fn test_wide_hash_is_rejected() {
+        type Wide = VerifiableRsaEncryption<ProjectivePoint, sha2::Sha512>;
+
+        let mut rng = ChaCha20Rng::from_entropy();
+        let private_key = Scalar::generate_vartime(&mut rng);
+        let public_key = ProjectivePoint::GENERATOR * private_key;
+        let rsa_private_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let rsa_public_key = rsa_private_key.to_public_key();
+
+        assert!(matches!(
+            Wide::encrypt_with_proof(
+                &private_key,
+                &rsa_public_key,
+                b"label",
+                None,
+                &mut rng,
+            ),
+            Err(RsaError::InvalidSizeParam)
+        ));
+
+        let proof = Wide {
+            proofs: Vec::new(),
+            open_scalars: Vec::new(),
+            seeds: Vec::new(),
+            security_param: 0,
+            _phantom: PhantomData,
+        };
+
+        assert!(matches!(
+            proof.verify(&public_key, &rsa_public_key, b"label"),
+            Err(RsaError::InvalidSizeParam)
+        ));
+        assert!(matches!(
+            proof.decrypt_blinded(
+                &public_key,
+                &rsa_private_key,
+                b"label",
+                &mut rng
+            ),
+            Err(RsaError::InvalidSizeParam)
+        ));
     }
 }
