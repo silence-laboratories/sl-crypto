@@ -697,7 +697,7 @@ mod tests {
 
         assert!(!h.is_empty());
 
-        let total = (h.len() + 15) / 16; // round up
+        let total = h.len().div_ceil(16);
 
         let head = h.len() % 16;
 

@@ -590,7 +590,7 @@ fn rsa_encrypt_with_label<H: HashFunction>(
     let label_int = label_int_from_bytes::<H>(label, n.bits() as u32);
 
     // Compute plaintext = (m * label) % n
-    let plaintext = m_int.mul_mod(&label_int, &n_odd);
+    let plaintext = m_int.mul_mod(&label_int, n_odd.as_nz_ref());
 
     let plaintext_bytes = plaintext.to_be_bytes();
     // (m * label) mod n is at most 64 bytes and is always in the least significant
@@ -633,7 +633,7 @@ fn rsa_decrypt_with_label<H: HashFunction>(
     let label_int = label_int_from_bytes::<H>(label, n.bits() as u32);
 
     // Calculate label inverse
-    let label_inv = label_int.inv_mod(&n_odd);
+    let label_inv = label_int.invert_odd_mod(&n_odd);
 
     // Check if inversion succeeded
     if bool::from(label_inv.is_none()) {
@@ -656,7 +656,7 @@ fn rsa_decrypt_with_label<H: HashFunction>(
         BoxedUint::from_be_slice(&padded_plaintext, n.bits() as u32)
             .expect("Failed to create BoxedUint from plaintext");
 
-    let message = plaintext_int.mul_mod(&label_inv, &n_odd);
+    let message = plaintext_int.mul_mod(&label_inv, n_odd.as_nz_ref());
 
     // Extract the least-significant 32 bytes (scalar size) in constant-time.
     // The copy length is fixed and depends only on the public modulus size.
