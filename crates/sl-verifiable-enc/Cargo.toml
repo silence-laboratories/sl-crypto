@@ -2,28 +2,31 @@
 name = "sl-verifiable-enc"
 license-file = "../../LICENSE"
 license = "LicenseRef-Silence-Laboratories"
-version = "1.2.0"
+version = "2.0.0"
 edition = "2021"
 rust-version = "1.88"
 repository = "https://github.com/silence-laboratories/sl-crypto"
 description = "Verifierable encryption"
 
 [dependencies]
-crypto-bigint = { workspace = true, features = ["alloc", "rand_core"] }
-digest = { workspace = true }
+# digest/sha2/crypto-bigint are pinned to the versions required by rsa 0.10;
+# the rest of the workspace stays on digest 0.10 / sha2 0.10 / crypto-bigint 0.6.
+crypto-bigint = { version = "0.7.12", default-features = false, features = ["alloc"] }
+digest = { version = "0.11", default-features = false, features = ["alloc"] }
 ff = { workspace = true }
 group = { workspace = true }
-num-traits = { workspace = true }
 rand = { workspace = true }
 rand_core = { workspace = true }
+rand_core_010 = { workspace = true }
 rand_chacha = { workspace = true }
 rsa = { workspace = true }
-sha2 = { workspace = true }
+sha2 = { version = "0.11", default-features = false }
 subtle = { workspace = true, features = ["const-generics"] }
 thiserror = { workspace = true }
+zeroize = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]
-curve25519-dalek = { workspace = true, features = ["group"] }
+curve25519-dalek = { workspace = true, features = ["group", "zeroize"] }
 k256 = { workspace = true, features = ["alloc", "arithmetic", "serde"] }
 rand = { workspace = true, features = ["std", "std_rng"] }
-rsa  = { workspace = true, features = ["std"] }
+rsa  = { workspace = true, features = ["std", "getrandom"] }
