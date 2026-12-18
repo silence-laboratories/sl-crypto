@@ -1306,7 +1306,6 @@ dependencies = [
  "ff",
  "group",
  "k256",
- "num-traits",
  "rand",
  "rand_chacha",
  "rand_core",
@@ -1314,6 +1313,7 @@ dependencies = [
  "sha2",
  "subtle",
  "thiserror",
+ "zeroize",
 ]
 
 [[package]]

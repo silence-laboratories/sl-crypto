@@ -13,7 +13,6 @@ crypto-bigint = { workspace = true, features = ["alloc", "rand_core"] }
 digest = { workspace = true }
 ff = { workspace = true }
 group = { workspace = true }
-num-traits = { workspace = true }
 rand = { workspace = true }
 rand_core = { workspace = true }
 rand_chacha = { workspace = true }
@@ -21,9 +20,10 @@ rsa = { workspace = true }
 sha2 = { workspace = true }
 subtle = { workspace = true, features = ["const-generics"] }
 thiserror = { workspace = true }
+zeroize = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]
-curve25519-dalek = { workspace = true, features = ["group"] }
+curve25519-dalek = { workspace = true, features = ["group", "zeroize"] }
 k256 = { workspace = true, features = ["alloc", "arithmetic", "serde"] }
 rand = { workspace = true, features = ["std", "std_rng"] }
 rsa  = { workspace = true, features = ["std"] }

@@ -22,6 +22,7 @@ use rsa::{traits::PublicKeyParts, Oaep, RsaPrivateKey, RsaPublicKey};
 use sha2::Sha256;
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 use thiserror::Error;
+use zeroize::{Zeroize, Zeroizing};
 
 const VERSION: u8 = 2;
 
@@ -157,7 +158,10 @@ where
         label: &[u8],
         security_param: Option<usize>,
         rng: &mut R,
-    ) -> Result<Self, RsaError> {
+    ) -> Result<Self, RsaError>
+    where
+        G::Scalar: Zeroize,
+    {
         Self::check_instantiation()?;
 
         let security_param: u16 = security_param
@@ -178,23 +182,27 @@ where
 
         let q_point = G::generator() * x;
 
-        let r_list: Vec<<G as Group>::Scalar> = (0..security_param as usize)
-            .map(|_| G::Scalar::random(&mut *rng))
-            .collect();
+        let r_list: Zeroizing<Vec<G::Scalar>> = Zeroizing::new(
+            (0..security_param as usize)
+                .map(|_| G::Scalar::random(&mut *rng))
+                .collect(),
+        );
 
-        let x_plus_r_list: Vec<<G as Group>::Scalar> =
-            r_list.iter().map(|r| *x + r).collect();
+        let x_plus_r_list: Zeroizing<Vec<G::Scalar>> =
+            Zeroizing::new(r_list.iter().map(|r| *x + r).collect());
 
-        let seed_0_list: Vec<[u8; 32]> =
-            (0..security_param as usize).map(|_| rng.gen()).collect();
+        let seed_0_list: Zeroizing<Vec<[u8; 32]>> = Zeroizing::new(
+            (0..security_param as usize).map(|_| rng.gen()).collect(),
+        );
 
-        let seed_1_list: Vec<[u8; 32]> =
-            (0..security_param as usize).map(|_| rng.gen()).collect();
+        let seed_1_list: Zeroizing<Vec<[u8; 32]>> = Zeroizing::new(
+            (0..security_param as usize).map(|_| rng.gen()).collect(),
+        );
 
         let mut proofs = Vec::with_capacity(security_param as usize);
         for i in 0..security_param as usize {
-            let r = r_list[i];
-            let x_plus_r = x_plus_r_list[i];
+            let r = &r_list[i];
+            let x_plus_r = &x_plus_r_list[i];
 
             let g_r = G::generator() * r;
             let enc_r = rsa_encrypt_with_label::<H>(
@@ -706,7 +714,7 @@ fn rsa_encrypt_with_label<H: HashFunction>(
     // Compute plaintext = (m * label) % n
     let plaintext = m_int.mul_mod(&label_int, &n_odd);
 
-    let plaintext_bytes = plaintext.to_be_bytes();
+    let plaintext_bytes = Zeroizing::new(plaintext.to_be_bytes());
     // (m * label) mod n is at most 64 bytes and is always in the least significant
     // bytes of the full-width representation.
     // Extract the last 64 bytes in constant time.
@@ -717,12 +725,12 @@ fn rsa_encrypt_with_label<H: HashFunction>(
         return Err(RsaError::EncError);
     }
     let start = len - PLAINTEXT_FIXED_LEN;
-    let mut fixed_plaintext = [0u8; PLAINTEXT_FIXED_LEN];
+    let mut fixed_plaintext = Zeroizing::new([0u8; PLAINTEXT_FIXED_LEN]);
     fixed_plaintext.copy_from_slice(&plaintext_bytes[start..]);
 
     let padding = Oaep::new::<H>();
     rsa_pubkey
-        .encrypt(&mut rng, padding, &fixed_plaintext)
+        .encrypt(&mut rng, padding, fixed_plaintext.as_slice())
         .map_err(|_| RsaError::EncError)
 }
 

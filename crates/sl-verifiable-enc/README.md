@@ -106,6 +106,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - Only groups with a 32-byte scalar encoding and hash functions with an output of at most 32 bytes are supported. Other instantiations are rejected with `RsaError::InvalidSizeParam`.
 - RSA keys with a modulus below 2048 bits are rejected with `RsaError::InvalidSecurityParam` by the prover, the verifier and the decryptor.
 - Always use cryptographically secure random number generators in production environments.
+- The prover wipes its unopened scalars and seeds on return, so `encrypt_with_proof` requires the scalar type to implement `zeroize::Zeroize`.
 - Decrypt with `decrypt_blinded`. It blinds every RSA private-key operation with the supplied RNG. The older `decrypt` is deprecated because it runs the private-key operation unblinded.
 - Blinding does not make the underlying `rsa` 0.9 arithmetic constant time ([RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)). A decryptor that accepts untrusted input should be rate limited or run offline, and should not expose fine-grained response timing.
 
