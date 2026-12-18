@@ -43,8 +43,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Verify the proof
     verifiable_rsa.verify(&public_key, &rsa_public_key, label)?;
 
-    // Decrypt
-    let decrypted_key = verifiable_rsa.decrypt(&public_key, &rsa_private_key, label)?;
+    // Decrypt (the RNG blinds the RSA private-key operation)
+    let decrypted_key =
+        verifiable_rsa.decrypt_blinded(&public_key, &rsa_private_key, label, &mut rng)?;
     assert_eq!(private_key, decrypted_key);
 
     Ok(())
@@ -87,8 +88,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Verify the proof
     verifiable_rsa.verify(&public_key, &rsa_public_key, label)?;
 
-    // Decrypt
-    let decrypted_key = verifiable_rsa.decrypt(&public_key, &rsa_private_key, label)?;
+    // Decrypt (the RNG blinds the RSA private-key operation)
+    let decrypted_key =
+        verifiable_rsa.decrypt_blinded(&public_key, &rsa_private_key, label, &mut rng)?;
     assert_eq!(private_key, decrypted_key);
 
     Ok(())
@@ -102,6 +104,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - The security parameter is derived from the hash function's collision resistance (default 128 bits for SHA-256) and can be adjusted up to the hash function's maximum output size.
 - The security parameter is automatically validated to ensure it matches the hash function's security properties.
 - Always use cryptographically secure random number generators in production environments.
+- Decrypt with `decrypt_blinded`. It blinds every RSA private-key operation with the supplied RNG. The older `decrypt` is deprecated because it runs the private-key operation unblinded.
+- Blinding does not make the underlying `rsa` 0.9 arithmetic constant time ([RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)). A decryptor that accepts untrusted input should be rate limited or run offline, and should not expose fine-grained response timing.
 
 ## License
 
