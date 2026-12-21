@@ -5,7 +5,6 @@ all-features = true
 
 [advisories]
 ignore = [
-    "RUSTSEC-2023-0071",
     "RUSTSEC-2025-0141",
     # crypto-bigint: timing leaks in constant-time operations. Our own crates
     # use the fixed 0.7 line; the remaining 0.5.5 comes from elliptic-curve
